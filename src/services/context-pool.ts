@@ -378,6 +378,29 @@ export class ContextPool {
 		return this.ensureContext(normalized);
 	}
 
+	/**
+	 * Get the effective display mode for a user.
+	 * Returns: true (headless), false (headed), 'virtual' (virtual display), or null (no session)
+	 */
+	getDisplayMode(userId: string): boolean | 'virtual' | null {
+		const normalized = String(userId);
+
+		// Check if there's an active context
+		const entry = this.pool.get(normalized);
+		if (!entry) {
+			return null;
+		}
+
+		// Return the override or the default from CONFIG
+		const override = this.headlessOverrides.get(normalized);
+		if (override !== undefined) {
+			return override;
+		}
+
+		// Fall back to global config
+		return CONFIG.headless;
+	}
+
 	private async evictIfNeeded(): Promise<void> {
 		if (this.pool.size <= MAX_CONTEXTS) return;
 

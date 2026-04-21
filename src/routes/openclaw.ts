@@ -34,6 +34,7 @@ import {
 	safePageClose,
 	snapshotTab,
 	smartFill,
+	uploadFilesTab,
 	validateUrl,
 	withTabLock,
 	withTimeout,
@@ -478,6 +479,24 @@ router.post('/act', async (req: Request<unknown, unknown, Record<string, unknown
 						await tabState.page.waitForLoadState(loadState, { timeout: 30000 });
 					}
 					return { ok: true, targetId, url: tabState.page.url() };
+				}
+
+				case 'upload': {
+					interface ActUploadRequest extends ActRequestBase {
+						kind: 'upload';
+						ref?: string;
+						selector?: string;
+						filePath?: string;
+						filePaths?: string[];
+						fileData?: string;
+						fileName?: string;
+					}
+					const params = body as unknown as ActUploadRequest;
+					const { ref, selector, filePath, filePaths, fileData, fileName } = params;
+					const result = await uploadFilesTab(targetId, tabState, {
+						ref, selector, filePath, filePaths, fileData, fileName,
+					});
+					return { ...result, targetId };
 				}
 
 				case 'close': {

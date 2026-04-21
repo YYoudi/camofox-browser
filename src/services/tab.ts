@@ -981,3 +981,113 @@ export async function waitTab(tabState: TabState, params: { timeout: number; wai
 	const ready = await waitForPageReady(tabState.page, { timeout: params.timeout, waitForNetwork: params.waitForNetwork });
 	return { ok: true as const, ready };
 }
+
+export interface UploadParams {
+	ref?: string;
+	selector?: string;
+	filePath?: string;
+	filePaths?: string[];
+	fileData?: string;
+	fileName?: string;
+}
+
+/**
+ * Upload files to a file input element on the page.
+ *
+ * Handles two scenarios:
+ * 1. Direct `<input type="file">` → uses `locator.setInputFiles()`
+ * 2. Button/trigger that opens a file chooser → uses `page.waitForEvent('filechooser')`
+ *
+ * Also supports base64-encoded file data via `fileData` + `fileName` for remote setups.
+ */
+export async function uploadFilesTab(
+	tabId: string,
+	tabState: TabState,
+	params: UploadParams,
+): Promise<{ ok: true; filesCount: number }> {
+	const { ref, selector, filePath, filePaths, fileData, fileName } = params;
+	if (!ref && !selector) {
+		const err = new Error('ref or selector required');
+		(err as Error & { statusCode?: number }).statusCode = 400;
+		throw err;
+	}
+
+	return withTabLock(tabId, async () => {
+		const page = tabState.page;
+
+		// Resolve file paths to upload
+		let resolvedPaths: string[] = [];
+		let tmpPath: string | undefined;
+
+		if (fileData && fileName) {
+			// Base64 mode: decode and write to a temp file
+			const buffer = Buffer.from(fileData, 'base64');
+			const tmpDir = `/tmp/camofox-upload`;
+			const { mkdirSync, writeFileSync } = await import('node:fs');
+			mkdirSync(tmpDir, { recursive: true });
+			tmpPath = `${tmpDir}/${fileName}`;
+			writeFileSync(tmpPath, buffer);
+			resolvedPaths = [tmpPath];
+		} else if (filePaths && filePaths.length > 0) {
+			resolvedPaths = filePaths;
+		} else if (filePath) {
+			resolvedPaths = [filePath];
+		} else {
+			const err = new Error('filePath, filePaths, or fileData+fileName required');
+			(err as Error & { statusCode?: number }).statusCode = 400;
+			throw err;
+		}
+
+		// Validate files exist
+		const { existsSync } = await import('node:fs');
+		for (const p of resolvedPaths) {
+			if (!existsSync(p)) {
+				const err = new Error(`File not found: ${p}`);
+				(err as Error & { statusCode?: number }).statusCode = 400;
+				throw err;
+			}
+		}
+
+		// Resolve the locator
+		let locator: Locator | null = null;
+		if (ref) {
+			locator = await refToLocator(page, ref, tabState.refs);
+			if (!locator) {
+				const err = new Error(`Unknown ref: ${ref}. Call snapshot first.`);
+				(err as any).statusCode = 400;
+				throw err;
+			}
+		} else {
+			locator = page.locator(selector!).first();
+		}
+
+		// Check if the target is a direct file input
+		const isFileInput = await locator.evaluate(
+			(el) => { const inp = el; return inp.tagName === 'INPUT' && (inp as any).type === 'file'; },
+		).catch(() => false);
+
+		if (isFileInput) {
+			// Direct approach — no click needed, just set files
+			await locator.setInputFiles(resolvedPaths);
+		} else {
+			// Interception approach — click + capture filechooser event
+			const [fileChooser] = await Promise.all([
+				page.waitForEvent('filechooser', { timeout: 5000 }),
+				locator.click(),
+			]);
+			await fileChooser.setFiles(resolvedPaths);
+		}
+
+		// Cleanup temp file if we created one
+		if (tmpPath) {
+			const { unlinkSync } = await import('node:fs');
+			try { unlinkSync(tmpPath); } catch {}
+		}
+
+		await page.waitForTimeout(500);
+		tabState.refs = await buildRefs(page);
+
+		log('info', 'files uploaded', { tabId, filesCount: resolvedPaths.length });
+		return { ok: true as const, filesCount: resolvedPaths.length };
+	});
+}

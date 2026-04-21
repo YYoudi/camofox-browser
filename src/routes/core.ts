@@ -52,6 +52,7 @@ import {
 	calculateTypeTimeoutMs,
 	typeTab,
 	safePageClose,
+	uploadFilesTab,
 	validateUrl,
 	waitForPageReady,
 	withTimeout,
@@ -667,6 +668,37 @@ router.post('/tabs/:tabId/press', async (req: Request<{ tabId: string }, unknown
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
 		log('error', 'press failed', { reqId: req.reqId, error: message });
+		return res.status(500).json({ error: safeError(err) });
+	}
+});
+
+// Upload files to a file input or upload button
+router.post('/tabs/:tabId/upload', async (req: Request<{ tabId: string }>, res: Response) => {
+	const tabId = req.params.tabId;
+	try {
+		if (CONFIG.apiKey && !isAuthorizedWithApiKey(req, CONFIG.apiKey)) {
+			return res.status(403).json({ error: 'Forbidden' });
+		}
+
+		const { userId, ref, selector, filePath, filePaths, fileData, fileName } = req.body;
+		if (!userId) return res.status(400).json({ error: 'userId required' });
+
+		const found = findTabById(tabId, userId);
+		if (!found) return res.status(404).json({ error: 'Tab not found' });
+		const { tabState } = found;
+		tabState.toolCalls++;
+
+		const result = await withTimeout(
+			uploadFilesTab(tabId, tabState, { ref, selector, filePath, filePaths, fileData, fileName }),
+			CONFIG.handlerTimeoutMs,
+			'upload',
+		);
+		return res.json(result);
+	} catch (err) {
+		const message = err instanceof Error ? err.message : String(err);
+		const statusCode = (err as { statusCode?: number })?.statusCode;
+		log('error', 'upload failed', { reqId: req.reqId, tabId, error: message });
+		if (statusCode === 400) return res.status(400).json({ error: message });
 		return res.status(500).json({ error: safeError(err) });
 	}
 });
